@@ -1,0 +1,15 @@
+{
+  "name": "周末琥珀杯香薰蜡烛优惠",
+  "product": "琥珀杯香薰蜡烛",
+  "discount_percent": 10,
+  "terms": "仅限单只琥珀杯香薰蜡烛，结账时自动应用。",
+  "destination": "https://example.com/",
+  "product_alt": "暖色桌面上的琥珀色玻璃杯蜡烛，旁边放着深棕色杯盖",
+  "copy": {
+    "subject": "周末限定，琥珀杯香薰蜡烛{offer}",
+    "preheader": "给周末留一盏暖光。优惠到{deadline}。",
+    "headline": "给今天留一盏暖光",
+    "body": "把晚饭后的片刻留给自己。琥珀色杯身在烛光里透出暖色，适合放在书桌或客厅一角。周末{offer}。",
+    "button": "查看香薰蜡烛"
+  }
+}

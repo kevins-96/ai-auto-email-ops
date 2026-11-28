@@ -1,4 +1,5 @@
 from pathlib import Path
+from copy import deepcopy
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,7 @@ class FakeKlaviyo:
         self.saved_campaign = None
         self.template_payload = None
         self.campaign_payload = None
+        self.variation = None
         self.timeout_after_create = timeout_after_create
         self.reject_campaign = reject_campaign
 
@@ -33,10 +35,19 @@ class FakeKlaviyo:
                     raise promo.APIError("空受众被拒绝", uncertain=False)
                 assert not self.saved_campaign, "duplicate campaign creation"
                 name = payload["data"]["attributes"]["definition"]["name"]
+                self.variation = deepcopy(payload["data"]["attributes"]["messages"][0]["variations"][0]["definition"])
                 self.saved_campaign = {"id": "CampaignA", "attributes": {"definition": {"name": name}}}
                 if self.timeout_after_create:
                     raise promo.APIError("timeout", uncertain=True)
                 return {"data": self.saved_campaign}
+        if method == "PATCH" and path_only == "/api/templates/TemplateA":
+            self.template_payload["data"]["attributes"].update(deepcopy(payload["data"]["attributes"]))
+            return {"data": {"id": "TemplateA"}}
+        if method == "PATCH" and path_only == "/api/campaign-variations/VariationA":
+            self.variation = deepcopy(payload["data"]["attributes"]["definition"])
+            return {"data": {"id": "VariationA"}}
+        if path_only == "/api/templates/TemplateA":
+            return {"data": {"id": "TemplateA", "attributes": deepcopy(self.template_payload["data"]["attributes"])}}
         if path_only == "/api/accounts":
             return {"data": [{"id": "TestA"}]}
         if path_only in ("/api/images", "/api/templates"):
@@ -48,10 +59,8 @@ class FakeKlaviyo:
         if path_only == "/api/campaign-messages/MessageA":
             return {
                 "data": {"id": "MessageA", "attributes": {"definition": {"status": "draft"}}},
-                "included": [{"type": "campaign-variation",
-                              "attributes": {"definition": {"details": {
-                                  "channel": "email", "template_id": "TemplateA",
-                              }}}}],
+                "included": [{"type": "campaign-variation", "id": "VariationA",
+                              "attributes": {"definition": deepcopy(self.variation)}}],
             }
         raise AssertionError(f"Unexpected API call: {method} {path}")
 
@@ -135,6 +144,8 @@ class PromoTests(unittest.TestCase):
         result = promo.publish(self.folder, api, "TestA", self.sender)
         self.assertEqual(result["status"], "draft")
         self.assertEqual(result["id"], "CampaignA")
+        self.assertEqual(result["campaign_url"], "https://www.klaviyo.com/campaign/MessageA/wizard/1")
+        self.assertEqual(result["template_editor_url"], "https://www.klaviyo.com/email-template-editor/TemplateA")
         self.assertEqual(promo.publish(self.folder, api, "TestA", self.sender), result)
         self.assertEqual([call for call in api.calls if call[0] == "POST"],
                          [("POST", "/api/image-upload"), ("POST", "/api/templates"),
@@ -158,6 +169,55 @@ class PromoTests(unittest.TestCase):
         self.assertEqual(request["audiences"][0]["included"], ["EmptyList"])
         self.assertEqual(api.calls.count(("POST", "/api/image-upload")), 1)
         self.assertEqual(api.calls.count(("POST", "/api/templates")), 1)
+
+    def test_figma_import_keeps_brief_and_requires_new_confirmation(self):
+        approval = promo.make_preview(self.folder, confirm=True)
+        original, _, _ = promo.load_draft(self.folder)
+        promo.bind_figma(self.folder, "ExampleFile", "1:2")
+        path = self.folder / "content.json"
+        promo.save_json(path, promo.read_json(path) | {"headline": "本地已经改过的标题"})
+        result = promo.import_figma(self.folder, {
+            "headline": original["headline"], "body": "本周末{offer}。", "button": "看看随行杯",
+            "destination": "https://other.example.com/",
+        }, promo.DEMO / "lifestyle.png", "阳光下的随行杯")
+        revised, _, _ = promo.load_draft(self.folder)
+        self.assertEqual(revised["headline"], "本地已经改过的标题")
+        self.assertEqual(revised["destination"], original["destination"])
+        self.assertEqual(revised["deadline"], original["deadline"])
+        self.assertNotEqual(approval["hero"], result["hero"])
+        self.assertFalse(result["confirmed"])
+
+    def test_update_keeps_same_campaign_and_resolves_only_conflicting_field(self):
+        api = FakeKlaviyo()
+        promo.make_preview(self.folder, confirm=True)
+        original = promo.publish(self.folder, api, "TestA", self.sender, "EmptyList")
+        blocks = api.template_payload["data"]["attributes"]["definition"]["body"]["sections"][0]["rows"][0]["columns"][0]["blocks"]
+        blocks[2]["data"]["content"] = blocks[2]["data"]["content"].replace("<h1>", "<h1>后台编辑 ")
+        blocks[4]["data"]["content"] += "<p>后台页脚备注</p>"
+        api.variation["details"]["preview_text"] = "后台预览文字"
+        content_path = self.folder / "content.json"
+        content = promo.read_json(content_path)
+        promo.save_json(content_path, content | {"headline": "本地标题", "subject": "本地主题", "body": "本地正文"})
+        with self.assertRaisesRegex(promo.WorkflowError, "先确认"):
+            promo.update_draft(self.folder, api, "TestA")
+        promo.make_preview(self.folder, confirm=True)
+        reviewed = promo.update_draft(self.folder, api, "TestA", check=True)
+        self.assertEqual(list(reviewed["conflicts"]), ["headline"])
+        self.assertEqual(set(reviewed["changes"]), {"body", "subject"})
+        self.assertFalse(any(method == "PATCH" for method, _ in api.calls))
+        result = promo.update_draft(self.folder, api, "TestA", choices={
+            "review": reviewed["review"], "fields": {"headline": "klaviyo"},
+        })
+        updated = api.template_payload["data"]["attributes"]["definition"]["body"]["sections"][0]["rows"][0]["columns"][0]["blocks"]
+        self.assertEqual(result["id"], original["id"])
+        self.assertIn("后台编辑", updated[2]["data"]["content"])
+        self.assertIn("本地正文", updated[2]["data"]["content"])
+        self.assertIn("后台页脚备注", updated[4]["data"]["content"])
+        self.assertEqual(api.variation["details"]["preview_text"], "后台预览文字")
+        self.assertEqual(api.variation["details"]["subject"], "本地主题")
+        self.assertEqual(promo.update_draft(self.folder, api, "TestA")["updated"], [])
+        self.assertEqual(api.calls.count(("POST", "/api/campaigns")), 1)
+        self.assertEqual(api.calls.count(("PATCH", "/api/templates/TemplateA")), 1)
 
     def test_uncertain_upload_with_no_match_is_not_replayed(self):
         promo.make_preview(self.folder, confirm=True)

@@ -30,9 +30,15 @@ CAMPAIGNS_PAGE = "https://www.klaviyo.com/campaigns"
 JSON_API = "application/vnd.api+json"
 ACTIVITY_ID = re.compile(r"demo-\d{8}-[a-f0-9]{8}")
 IMAGE_NAME = re.compile(r"images/[a-f0-9]{64}\.(jpg|png)")
+MAIL_CONTENT = re.compile(
+    r"<h1\b[^>]*>(?P<headline>.*?)</h1>\s*<p\b[^>]*>(?P<body>.*?)</p>\s*"
+    r"<p\b[^>]*>(?P<offer_details>.*?)</p>", re.DOTALL
+)
 COPY_FIELDS = ("subject", "preheader", "headline", "body", "button", "alt")
+FIGMA_FIELDS = ("headline", "body", "button")
 CONFIRMATION = "approval.json"
 PUBLISH_STATE = "klaviyo.json"
+FIGMA_BOARD = "figma.json"
 
 
 class WorkflowError(Exception):
@@ -119,7 +125,7 @@ def image_bytes(source):
     raise WorkflowError("图片不是可使用的 JPG 或 PNG，请换一张图。")
 
 
-def pick_image(folder, content, source, alt):
+def stage_image(folder, content, source, alt):
     public_text("图片描述", alt)
     raw, kind = image_bytes(source)
     relative = f"images/{hashlib.sha256(raw).hexdigest()}.{kind}"
@@ -128,11 +134,16 @@ def pick_image(folder, content, source, alt):
     if not target.exists():
         save(target, raw)
     content.update(image=relative, alt=alt)
+
+
+def pick_image(folder, content, source, alt):
+    stage_image(folder, content, source, alt)
     save_json(folder / "content.json", content)
 
 
-def new_demo():
-    sample = read_json(DEMO / "example.json")
+def new_demo(profile="tumbler"):
+    assets = DEMO / "candle" if profile == "candle" else DEMO
+    sample = read_json(assets / "example.json")
     now = datetime.now(vancouver())
     days_until_saturday = (5 - now.weekday()) % 7 or 7
     saturday = (now + timedelta(days=days_until_saturday)).replace(
@@ -144,10 +155,10 @@ def new_demo():
     folder.mkdir(parents=True)
     brief = {field: sample[field] for field in ("name", "product", "discount_percent", "terms", "destination")}
     brief.update(start=saturday.isoformat(timespec="minutes"), deadline=sunday.isoformat(timespec="minutes"),
-                 timezone=DEMO_ZONE, demo=True)
+                 timezone=DEMO_ZONE, demo=True, demo_profile=profile)
     save_json(folder / "brief.json", brief)
-    save_json(folder / "brand.json", read_json(DEMO / "brand.json"))
-    pick_image(folder, sample["copy"], DEMO / "product.png", sample["product_alt"])
+    save_json(folder / "brand.json", read_json(assets / "brand.json"))
+    pick_image(folder, sample["copy"], assets / "product.png", sample["product_alt"])
     return {"activity": activity_id, "folder": str(folder), **make_preview(folder)}
 
 
@@ -257,11 +268,8 @@ def is_confirmed(folder, digest):
 
 def make_preview(folder, confirm=False):
     draft, brand, digest = load_draft(folder)
-    published = (folder / PUBLISH_STATE).exists() and bool(
-        read_json(folder / PUBLISH_STATE).get("draft")
-    )
-    if confirm and published and not is_confirmed(folder, digest):
-        raise WorkflowError("这期已交接，请在 Klaviyo 草稿里修改，或新建一轮演练。")
+    if confirm:
+        remember_delivered_version(folder, brand)
     confirmed = confirm or is_confirmed(folder, digest)
     status = "演示样稿" if draft["demo"] else "邮件样稿"
     status += " · 已确认" if confirmed else " · 待审"
@@ -288,6 +296,75 @@ def make_preview(folder, confirm=False):
                                           "confirmed_at": datetime.now(timezone.utc).isoformat()})
     return dict(preview=str(preview_path), copy=str(copy_path), hero=str(folder / draft["image"]),
                 confirmed=confirmed)
+
+
+def remember_delivered_version(folder, brand):
+    path = folder / PUBLISH_STATE
+    if not path.exists():
+        return
+    state = read_json(path)
+    if state.get("draft") and not state.get("delivered"):
+        approval = read_json(folder / CONFIRMATION)
+        if approval["digest"] != state["digest"]:
+            raise WorkflowError("缺少上次交接的版本，请先核对 Klaviyo 草稿。")
+        state["delivered"] = {"draft": approval["draft"], "language": brand["language"]}
+        save_json(path, state)
+
+
+def figma_data(folder):
+    draft, brand, _ = load_draft(folder)
+    binding = folder / FIGMA_BOARD
+    return {"activity": folder.name, "draft": draft, "brand": brand,
+            "hero": str(folder / draft["image"]),
+            "board": read_json(binding) if binding.exists() else None}
+
+
+def bind_figma(folder, file_key, frame_id):
+    if not valid_id(file_key) or not re.fullmatch(r"\d+[:-]\d+", frame_id):
+        raise WorkflowError("Figma 文件或画板编号无效。")
+    path = folder / FIGMA_BOARD
+    node = frame_id.replace("-", ":")
+    board = read_json(path) if path.exists() else {}
+    if board.get("file_key") == file_key and board.get("frame_id") == node and "last_copy" in board:
+        return board
+    draft, _, _ = load_draft(folder)
+    board = {"file_key": file_key, "frame_id": node,
+             "url": f"https://www.figma.com/design/{file_key}?node-id={node.replace(':', '-')}",
+             "last_copy": {field: draft[field] for field in FIGMA_FIELDS}, "last_image": draft["image"]}
+    save_json(path, board)
+    return board
+
+
+def import_figma(folder, transcript, image=None, alt=None):
+    binding = folder / FIGMA_BOARD
+    if not binding.exists():
+        raise WorkflowError("请先将这期与 Figma 画板关联。")
+    board = read_json(binding)
+    last_copy = board.get("last_copy", {})
+    current, _, _ = load_draft(folder)
+    path = folder / "content.json"
+    content = read_json(path)
+    changed = {}
+    for field, label in zip(FIGMA_FIELDS, ("邮件标题", "正文", "按钮文字")):
+        value = public_text(label, transcript.get(field))
+        if value != current[field] and value != last_copy.get(field):
+            changed[field] = {"before": current[field], "after": value}
+            content[field] = value.replace(current["deadline"], "{deadline}").replace(current["offer"], "{offer}")
+        last_copy[field] = value
+    if image:
+        candidate = content.copy()
+        stage_image(folder, candidate, image, alt)
+        if candidate["image"] != board.get("last_image"):
+            for field in ("image", "alt"):
+                if current[field] != candidate[field]:
+                    changed[field] = {"before": current[field], "after": candidate[field]}
+            content = candidate
+        board["last_image"] = candidate["image"]
+    if changed:
+        save_json(path, content)
+    board["last_copy"] = last_copy
+    save_json(binding, board)
+    return {"changes": changed, **make_preview(folder)}
 
 
 class APIError(WorkflowError):
@@ -370,12 +447,9 @@ def native_template(name, draft, brand, image):
     heading, hero, text, button, footer = (block["data"] for block in blocks)
     heading["content"] = f"<p>{escape(brand['name'])}</p>"
     hero["properties"].update(src=source, asset_id=image["id"], alt_text=draft["alt"])
-    body = escape(draft["body"]).replace("\n", "<br>")
-    deadline_label = "Offer ends" if brand["language"] == "en" else "活动截止"
+    parts = email_parts(draft, brand["language"])
     text["content"] = (
-        f"<h1>{escape(draft['headline'])}</h1><p>{body}</p>"
-        f"<p><strong>{escape(draft['offer'])}</strong><br>{escape(draft['terms'])}"
-        f"<br>{deadline_label} {escape(draft['deadline'])}</p>"
+        f"<h1>{parts['headline']}</h1><p>{parts['body']}</p><p>{parts['offer_details']}</p>"
     )
     button.update(content=draft["button"], properties={"href": draft["destination"]})
     button["styles"]["background_color"] = brand["accent"]
@@ -385,6 +459,16 @@ def native_template(name, draft, brand, image):
     return {"data": {"type": "template", "attributes": {
         "name": name, "editor_type": "SYSTEM_DRAGGABLE", "definition": definition,
     }}}
+
+
+def email_parts(draft, language):
+    deadline_label = "Offer ends" if language == "en" else "活动截止"
+    return {
+        "headline": escape(draft["headline"]),
+        "body": escape(draft["body"]).replace("\n", "<br>"),
+        "offer_details": (f"<strong>{escape(draft['offer'])}</strong><br>{escape(draft['terms'])}"
+                          f"<br>{deadline_label} {escape(draft['deadline'])}"),
+    }
 
 
 def campaign_payload(name, draft, sender, template_id, audience_id):
@@ -445,7 +529,7 @@ def ensure_resource(api, path, state_path, state, stage, name, create, *, marker
     return resources[stage]
 
 
-def verify_draft(api, campaign_id, template_id):
+def verify_draft(api, campaign_id, template_id, *, for_update=False):
     result = api.request("GET", f"/api/campaigns/{campaign_id}?include=campaign-messages")
     messages = [item for item in result.get("included", []) if item.get("type") == "campaign-message"]
     if not messages:
@@ -477,7 +561,19 @@ def verify_draft(api, campaign_id, template_id):
         attached = resource(api.request("GET", f"/api/templates/{attached_id}"))
         if attached.get("attributes", {}).get("editor_type") != "SYSTEM_DRAGGABLE":
             raise WorkflowError("活动已创建，但绑定模板无法确认为原生拖拽模板。")
-    return message_id
+    if for_update:
+        if not valid_id(variations[0].get("id")):
+            raise WorkflowError("Klaviyo 未返回邮件版本编号。")
+        return message_id, attached_id, variations[0]
+    return message_id, attached_id
+
+
+def draft_links(draft):
+    result = {**draft, "campaign_url": f"https://www.klaviyo.com/campaign/{draft['message_id']}/wizard/1"}
+    template_id = draft.get("template_id")
+    if template_id:
+        result["template_editor_url"] = f"https://www.klaviyo.com/email-template-editor/{template_id}"
+    return result
 
 
 def publish(folder, api, account_id, sender, audience_id=None):
@@ -486,7 +582,7 @@ def publish(folder, api, account_id, sender, audience_id=None):
     if state.get("account_id", account_id) != account_id:
         raise WorkflowError("这期活动已关联另一个测试账号。请使用原账号或新建演练。")
     if state.get("draft"):
-        return state["draft"]
+        return draft_links(state["draft"])
     draft, brand, digest = load_draft(folder)
     if not draft["demo"]:
         raise WorkflowError("联调只接受演示样稿。")
@@ -520,34 +616,192 @@ def publish(folder, api, account_id, sender, audience_id=None):
     campaign = ensure_resource(api, "/api/campaigns", state_path, state, "campaign", draft_name,
                                lambda: api.request("POST", "/api/campaigns", campaign_body),
                                marker=activity_id)
-    message_id = verify_draft(api, campaign["id"], template["id"])
+    message_id, attached_id = verify_draft(api, campaign["id"], template["id"])
     state["draft"] = {"status": "draft", "name": draft_name, "id": campaign["id"],
-                      "message_id": message_id, "campaigns_page": CAMPAIGNS_PAGE}
+                      "message_id": message_id, "template_id": attached_id, "campaigns_page": CAMPAIGNS_PAGE}
+    state["delivered"] = {"draft": draft, "language": brand["language"]}
     save_json(state_path, state)
-    return state["draft"]
+    return draft_links(state["draft"])
 
 
-def klaviyo_from_env(folder):
+def remote_email(api, state):
+    delivery = state["draft"]
+    _, template_id, variation = verify_draft(api, delivery["id"], delivery["template_id"], for_update=True)
+    if template_id != delivery["template_id"]:
+        raise WorkflowError("活动绑定的模板已被更换，请先在 Klaviyo 核对模板。")
+    attrs = resource(api.request("GET", f"/api/templates/{template_id}?additional-fields%5Btemplate%5D=definition"))["attributes"]
+    if attrs["editor_type"] != "SYSTEM_DRAGGABLE":
+        raise WorkflowError("这期草稿需要使用原生拖拽模板。")
+    definition = attrs["definition"]
+    blocks = [block for section in definition["body"]["sections"] for row in section["rows"]
+              for column in row["columns"] for block in column["blocks"]]
+    managed = {}
+    previous_ids = state["delivered"].get("block_ids", {})
+    for role, kind in (("copy", "text"), ("hero", "image"), ("button", "button")):
+        candidates = [block for block in blocks if block["type"] == kind and (
+            role != "copy" or MAIL_CONTENT.search(block["data"].get("content", ""))
+        )]
+        block_id = previous_ids.get(role)
+        matches = [block for block in candidates if block_id and block.get("id") == block_id]
+        if not matches and len(candidates) > 1 and role == "hero":
+            asset_id = state["delivered"].get("remote", {}).get("hero", {}).get("asset_id")
+            asset_id = asset_id or state["resources"]["image"]["id"]
+            matches = [block for block in candidates if block["data"]["properties"].get("asset_id") == asset_id]
+        if not matches:
+            matches = candidates
+        if len(matches) != 1:
+            raise WorkflowError(f"Klaviyo 中无法定位原来的邮件区块（{role}）。请先在编辑器核对结构。")
+        managed[role] = matches[0]
+    body = MAIL_CONTENT.search(managed["copy"]["data"]["content"])
+    hero = managed["hero"]["data"]["properties"]
+    button = managed["button"]["data"]
+    details = variation["attributes"]["definition"]["details"]
+    fields = body.groupdict() | {
+        "button": button["content"], "destination": button["properties"].get("href"),
+        "hero": {key: hero.get(key) for key in ("asset_id", "src", "alt_text")},
+        "subject": details.get("subject"), "preheader": details.get("preview_text"),
+    }
+    return template_id, definition, managed, body, variation, fields
+
+
+def delivery_fields(draft, language):
+    return email_parts(draft, language) | {key: draft[key] for key in (
+        "button", "destination", "subject", "preheader"
+    )} | {"hero": {"image": draft["image"], "alt_text": draft["alt"]}}
+
+
+def hero_fields(asset, alt):
+    return {"asset_id": asset["id"], "src": asset["attributes"]["image_url"], "alt_text": alt}
+
+
+def update_draft(folder, api, account_id, *, check=False, choices=None):
+    path = folder / PUBLISH_STATE
+    state = read_json(path) if path.exists() else {}
+    if not state.get("draft") or state["account_id"] != account_id:
+        raise WorkflowError("请先在当前 Klaviyo 测试账号创建这期草稿。")
+    draft, brand, digest = load_draft(folder)
+    if not draft["demo"] or not is_confirmed(folder, digest):
+        raise WorkflowError("请先确认当前演示文案与图片。")
+    if [item.get("id") for item in api.request("GET", "/api/accounts")["data"]] != [account_id]:
+        raise WorkflowError("API 密钥与指定的 Klaviyo 测试账号不匹配。")
+    if not state.get("delivered"):
+        remember_delivered_version(folder, brand)
+        state = read_json(path)
+
+    delivered = state["delivered"]
+    previous = delivery_fields(delivered["draft"], delivered["language"])
+    desired = delivery_fields(draft, brand["language"])
+    observed = delivered.get("remote") or (previous | {
+        "hero": hero_fields(state["resources"]["image"], delivered["draft"]["alt"]),
+    })
+    template_id, definition, blocks, body, variation, current = remote_email(api, state)
+    signature = hashlib.sha256(encode([digest, template_id, current])).hexdigest()
+    if choices and choices.get("review") != signature:
+        raise WorkflowError("草稿或确认稿有新变动，请重新查看差异后选择。")
+
+    updates, conflicts, preserved = {}, {}, {}
+    choices_by_field = (choices or {}).get("fields", {})
+    source = folder / draft["image"]
+    image_stage = f"hero-{source.stem}"
+    reuse = state["resources"].get(image_stage)
+    if draft["image"] == delivered["draft"]["image"]:
+        plan_hero = observed["hero"] | {"alt_text": draft["alt"]}
+    elif reuse and reuse.get("id"):
+        plan_hero = hero_fields(reuse, draft["alt"])
+    else:
+        plan_hero = desired["hero"]
+    targets = desired | {"hero": plan_hero}
+    for field, value in targets.items():
+        from_brief = field in ("offer_details", "destination")
+        if current[field] == value:
+            continue
+        if desired[field] == previous[field] and not from_brief:
+            preserved[field] = current[field]
+            continue
+        choice = choices_by_field.get(field)
+        if current[field] == observed[field] or from_brief or choice == "codex":
+            updates[field] = value
+        elif choice == "klaviyo":
+            preserved[field] = current[field]
+        else:
+            conflicts[field] = {"klaviyo": current[field], "codex": value}
+
+    result = draft_links(state["draft"] | {"template_id": template_id})
+    if check or conflicts:
+        return result | {"review": signature, "changes": updates, "conflicts": conflicts, "preserved": preserved}
+
+    if "hero" in updates and "image" in updates["hero"]:
+        name = f"{folder.name}-{image_stage}"
+        asset = ensure_resource(api, "/api/images", path, state, image_stage, name,
+                                lambda: api.request("POST", "/api/image-upload", form=multipart_image(source, name)))
+        updates["hero"] = hero_fields(asset, draft["alt"])
+
+    uses_template = updates.keys() & {"headline", "body", "offer_details", "hero", "button", "destination"}
+    if uses_template:
+        text = body.string
+        for field in reversed(("headline", "body", "offer_details")):
+            if field in updates:
+                start, end = body.span(field)
+                text = text[:start] + updates[field] + text[end:]
+        blocks["copy"]["data"]["content"] = text
+        if "hero" in updates:
+            blocks["hero"]["data"]["properties"].update(updates["hero"])
+        if "button" in updates:
+            blocks["button"]["data"]["content"] = updates["button"]
+        if "destination" in updates:
+            blocks["button"]["data"]["properties"]["href"] = updates["destination"]
+        api.request("PATCH", f"/api/templates/{template_id}", {"data": {
+            "type": "template", "id": template_id, "attributes": {"definition": definition},
+        }})
+
+    inbox = {key: updates[field] for field, key in (("subject", "subject"), ("preheader", "preview_text"))
+             if field in updates}
+    if inbox:
+        variation_id = variation["id"]
+        variation_body = variation["attributes"]["definition"]
+        variation_body["details"].update(inbox)
+        api.request("PATCH", f"/api/campaign-variations/{variation_id}", {"data": {
+            "type": "campaign-variation", "id": variation_id, "attributes": {"definition": variation_body},
+        }})
+
+    if updates:
+        template_id, _, blocks, _, _, current = remote_email(api, state)
+        if any(current[field] != value for field, value in updates.items()):
+            raise WorkflowError("Klaviyo 回读结果与本次确认有差异，请核对草稿。")
+    state["digest"] = digest
+    state["draft"]["template_id"] = template_id
+    state["delivered"] = {"draft": draft, "language": brand["language"], "remote": current,
+                          "block_ids": {role: block.get("id") for role, block in blocks.items()}}
+    save_json(path, state)
+    return draft_links(state["draft"]) | {"updated": list(updates), "preserved": preserved}
+
+
+def klaviyo_from_env(folder, action="draft", *, check=False, choices=None):
     options = {name: os.environ.get(f"KLAVIYO_TEST_{name}", "").strip()
                for name in ("API_KEY", "ACCOUNT_ID", "FROM_EMAIL", "FROM_NAME", "EMPTY_LIST_ID")}
     if not options["API_KEY"] or not valid_id(options["ACCOUNT_ID"]):
         raise WorkflowError("请先在 Windows 配置独立测试账号的 API 密钥和账号 ID。")
+    api = Klaviyo(options["API_KEY"])
+    if action == "update":
+        return update_draft(folder, api, options["ACCOUNT_ID"], check=check, choices=choices)
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", options["FROM_EMAIL"]):
         raise WorkflowError("请设置测试账号可以使用的发件地址。")
     sender_name = public_text("测试发件人名称", options["FROM_NAME"])
     audience_id = options["EMPTY_LIST_ID"] or None
     if audience_id is not None and not valid_id(audience_id):
         raise WorkflowError("测试空名单 ID 格式无效。")
-    return publish(folder, Klaviyo(options["API_KEY"]), options["ACCOUNT_ID"],
+    return publish(folder, api, options["ACCOUNT_ID"],
                    (options["FROM_EMAIL"], sender_name), audience_id)
 
 
 def cli():
     parser = argparse.ArgumentParser(description="青岚器物促销邮件演练")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("new-demo", help="用内置资料开始演练")
+    demo = commands.add_parser("new-demo", help="用内置资料开始演练")
+    demo.add_argument("--brand", choices=("tumbler", "candle"), default="tumbler")
     commands.add_parser("list", help="查看演练活动")
-    for name in ("preview", "confirm", "select-image", "klaviyo-draft"):
+    for name in ("preview", "confirm", "select-image", "figma-data", "figma-bind", "figma-import",
+                 "klaviyo-draft", "klaviyo-update"):
         command = commands.add_parser(name)
         command.add_argument("activity")
         if name == "select-image":
@@ -556,11 +810,21 @@ def cli():
             selection.add_argument("--product", action="store_true")
             selection.add_argument("--lifestyle", action="store_true")
             command.add_argument("--alt")
-        if name == "klaviyo-draft":
+        if name in ("klaviyo-draft", "klaviyo-update"):
             command.add_argument("--test-account", action="store_true", required=True)
+        if name == "klaviyo-update":
+            command.add_argument("--check", action="store_true")
+            command.add_argument("--choices", type=Path)
+        if name == "figma-bind":
+            command.add_argument("file_key")
+            command.add_argument("frame_id")
+        if name == "figma-import":
+            command.add_argument("transcript", type=Path)
+            command.add_argument("--image", type=Path)
+            command.add_argument("--alt")
     args = parser.parse_args()
     if args.command == "new-demo":
-        return new_demo()
+        return new_demo(args.brand)
     if args.command == "list":
         return {"activities": [path.name for path in sorted(RUNS.glob("demo-*"), reverse=True)
                                if path.is_dir() and ACTIVITY_ID.fullmatch(path.name)]}
@@ -568,13 +832,26 @@ def cli():
     with activity_lock(folder):
         if args.command == "klaviyo-draft":
             return klaviyo_from_env(folder)
+        if args.command == "klaviyo-update":
+            choices = read_json(args.choices) if args.choices else None
+            return klaviyo_from_env(folder, "update", check=args.check, choices=choices)
+        if args.command == "figma-data":
+            return figma_data(folder)
+        if args.command == "figma-bind":
+            return bind_figma(folder, args.file_key, args.frame_id)
+        if args.command == "figma-import":
+            return import_figma(folder, read_json(args.transcript), args.image, args.alt)
         if args.command == "select-image":
-            sample = read_json(DEMO / "example.json")
+            profile = read_json(folder / "brief.json").get("demo_profile")
+            assets = DEMO / "candle" if profile == "candle" else DEMO
+            sample = read_json(assets / "example.json")
             source, alt = args.image, args.alt
             if args.product:
-                source, alt = DEMO / "product.png", sample["product_alt"]
+                source, alt = assets / "product.png", sample["product_alt"]
             if args.lifestyle:
-                source, alt = DEMO / "lifestyle.png", sample["lifestyle_alt"]
+                if "lifestyle_alt" not in sample:
+                    raise WorkflowError("这套演练只有自带商品图。可以用商品图，或在 Codex 生成新的场景图。")
+                source, alt = assets / "lifestyle.png", sample["lifestyle_alt"]
             content = read_json(folder / "content.json")
             pick_image(folder, content, source, alt)
             return {"activity": args.activity, "hero": str(folder / content["image"])}

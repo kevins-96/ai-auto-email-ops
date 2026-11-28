@@ -27,8 +27,25 @@
    | `KLAVIYO_TEST_FROM_NAME` | 测试发件人显示名称 |
    | `KLAVIYO_TEST_EMPTY_LIST_ID` | 仅当账号拒绝空受众时，填一个专用空名单的 ID |
 
-3. 确认样稿后告诉 Codex「在我已配置的 Klaviyo 测试账号创建这期草稿」。它会校验账号 ID，回读草稿状态，交付活动列表入口和搜索用的活动名。进入草稿可以改文字、换图和检查测试受众。同一期再次提交会返回原草稿。
+3. 确认样稿后告诉 Codex「在我已配置的 Klaviyo 测试账号创建这期草稿」。它会校验账号 ID，回读草稿状态，交付活动和模板编辑器的直达链接。同一期再次提交会返回原草稿。
+
+受众留空时，活动向导要求选择名单才能进入下一步。可以从模板编辑器直接切换桌面和手机预览、改字或换图。通过活动入口查看受众和投递设置。
 
 每期的文件保存在 `runs/`。其中的 `brief.json`、`content.json` 和 `approval.json` 分别保存活动事实、当前稿和最后一次确认的内容。若网络在创建时中断，可重新发出同一期建稿请求，程序会先查找已有资源。结果仍不明确时，按提示到测试账号中按活动编号核对。
+
+## Figma 和 Klaviyo 改稿
+
+你可以直接说「把这期正文再短一点」。想在画板上改，就说「把这期放到 Figma」。Codex 会交付可编辑画板。修改画板的邮件标题、正文、按钮文字，或在「主图 · hero」图层替换 JPG / PNG 图片，然后说「按 Figma 这版更新邮件」。Codex 只带回自上次同步后在画板改过的字段，并给你看修改摘要和本地预览。折扣、截止时间和按钮目标从活动简报取得。邮件主题、收件箱预览文字在 Codex 里改。
+
+看过差异后可以说「确认，更新这期 Klaviyo 测试草稿」。同一期会更新原有活动中的邮件。Klaviyo 手动调整过其他字段时会保留调整。同一项在两边都改过时，按弹窗选用其中一版。选用 Klaviyo 的内容会保存在远端版本，Codex 会在结果里标明采用了哪一版。
+
+想用另一套素材练习，可以说「用晚照烛房的示例活动做一封促销邮件」。晚照烛房包含虚构品牌、活动和用 ChatGPT 生图生成的琥珀杯蜡烛商品图。
+
+### 供 Codex 执行
+
+1. 使用 `new-demo --brand candle` 开始晚照烛房演练，青岚器物使用 `new-demo`。试用其他品牌时参考它们的 `brand.json`、`example.json` 和商品素材。
+2. 使用 `figma-data 活动编号` 取得活动数据和 `board` 关联。已有画板时返回直达链接，原样保留运营编辑。新画板优先复用本项目已有的演练文件，也可以用用户指定的可编辑 Figma Design 文件。按 Figma 官方插件相应 Skill 运行 `templates/figma-board.js`，把命令的 JSON 设为 `input`。用 `upload_assets` 把本期主图填到 `heroId`，确认可见后运行 `figma-bind 活动编号 文件编号 画板编号`。若重试时发现画板已创建，先检查现有主图，只有空图层才补图。不能写入时交付本地预览，保留当前稿。
+3. 导入前，读取绑定画板并运行 `templates/figma-read.js`，把绑定的节点编号设为 `frameId`。将结果的 `content` 保存为 JSON。用 `download_assets` 取主图节点的原图，按 `imageHash` 匹配 `rawImages`。如果当前 Windows 终端下载的是空响应，用浏览器打开工具返回的临时图片地址，或用 Python `urllib.request.Request` 加浏览器的 `User-Agent` 下载。对照简报核对改写文案里的优惠、日期和商品条件。发现冲突先指出，请运营在简报或画板中修正。然后运行 `figma-import 活动编号 文案.json`，换图时附带 `--image 图片路径 --alt '图片描述'`，交付差异、预览和文案链接。保留指定图层名称。
+4. 用户确认当前版本后运行 `confirm 活动编号`。获得更新测试草稿的授权后运行 `klaviyo-update 活动编号 --test-account --check`。若有 `conflicts`，用弹窗让用户选择各冲突字段，写入 `{"review": "返回的 review 值", "fields": {"字段名": "codex 或 klaviyo"}}`。然后运行 `klaviyo-update 活动编号 --test-account`，需要传入选择时附带 `--choices 选择文件.json`。复核更新结果，交付活动、模板编辑器和本地预览链接。需要创建首份草稿的活动继续用 `klaviyo-draft`。
 
 维护时运行 `python -B -m unittest discover -s tests -v`。测试使用本地文件和模拟的 Klaviyo 响应。
