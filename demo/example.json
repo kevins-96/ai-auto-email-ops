@@ -1,0 +1,16 @@
+{
+  "name": "周末随行杯优惠",
+  "product": "青岚随行杯",
+  "discount_percent": 20,
+  "terms": "仅限青岚随行杯，结账时自动应用。",
+  "destination": "https://example.com/",
+  "product_alt": "暖白背景上的鼠尾草绿青岚随行杯，配米白色杯盖",
+  "lifestyle_alt": "阳光下的鼠尾草绿青岚随行杯，配米白色杯盖",
+  "copy": {
+    "subject": "周末限定，青岚随行杯{offer}",
+    "preheader": "把喜欢的饮品带出门。优惠到{deadline}。",
+    "headline": "带着一杯喜欢的，出门。",
+    "body": "从清晨通勤到周末散步，一只顺手的杯子，就能把喜欢的饮品带在身边。这个周末，青岚随行杯{offer}。",
+    "button": "查看随行杯"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "body": {
+    "properties": {},
+    "styles": {},
+    "sections": [
+      {
+        "content_type": "section",
+        "type": "section",
+        "data": {"properties": {}, "display_options": {}, "styles": {}},
+        "rows": [
+          {
+            "data": {"styles": {"column_layout": "1-column-full-width"}},
+            "columns": [
+              {
+                "data": {},
+                "blocks": [
+                  {"content_type": "block", "type": "text", "data": {"content": "", "display_options": {}, "styles": {}}},
+                  {"content_type": "block", "type": "image", "data": {"properties": {"dynamic": false}, "display_options": {}, "styles": {"full_width_mobile": true}}},
+                  {"content_type": "block", "type": "text", "data": {"content": "", "display_options": {}, "styles": {}}},
+                  {"content_type": "block", "type": "button", "data": {"content": "", "properties": {}, "display_options": {}, "styles": {"color": "#FFFFFF"}}},
+                  {"content_type": "block", "type": "text", "data": {"content": "", "display_options": {}, "styles": {}}}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "styles": [
+    {"style_type": "base-styles", "properties": {}, "styles": {}},
+    {"style_type": "text-styles", "styles": {}},
+    {"style_type": "link-styles", "styles": {}},
+    {"style_type": "heading-1-styles", "styles": {}},
+    {"style_type": "heading-2-styles", "styles": {}},
+    {"style_type": "heading-3-styles", "styles": {}},
+    {"style_type": "heading-4-styles", "styles": {}},
+    {"style_type": "mobile-styles", "properties": {}, "styles": {}}
+  ]
+}

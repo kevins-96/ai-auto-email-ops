@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="$language">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$status · $activity</title>
+<style>
+  :root { color-scheme: light; --accent: $accent; --paper: $paper; --canvas: $canvas; }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px 52px; background: var(--canvas); color: #21332e;
+    font: 15px/1.65 system-ui, "Microsoft YaHei UI", "PingFang SC", sans-serif; }
+  .toolbar { max-width: 620px; margin: 0 auto 14px; }
+  .status { font-size: .82rem; font-weight: 700; color: var(--accent); margin: 0; }
+  .toolbar h1 { margin: 2px 0 6px; font-size: 1.3rem; }
+  .inbox { margin: 4px 0 14px; overflow-wrap: anywhere; }
+  .inbox div { display: grid; grid-template-columns: 6em 1fr; gap: 8px; }
+  .inbox dd { margin: 0; }
+  .inbox dt, .demo-link, footer { color: #526059; }
+  .toolbar input { position: absolute; opacity: 0; }
+  .toolbar label { display: inline-block; padding: 5px 12px; border: 1px solid #a6afa6;
+    border-radius: 5px; margin-right: 6px; background: var(--paper); cursor: pointer; }
+  .toolbar input:checked + label { background: var(--accent); color: white; border-color: var(--accent); }
+  .toolbar input:focus-visible + label { outline: 3px solid #436d55; outline-offset: 2px; }
+  body:has(#mobile:checked) .mail { max-width: 390px; }
+  .mail { max-width: 620px; margin: 0 auto; background: var(--paper); overflow: hidden;
+    border: 1px solid #cdd5ca; }
+  .brand { padding: 14px 0; text-align: center; color: var(--accent); letter-spacing: .2em; font-weight: 650; }
+  .hero { display: block; width: 100%; aspect-ratio: 3/2; object-fit: cover; }
+  .copy { padding: 24px clamp(20px, 6vw, 46px) 28px; overflow-wrap: anywhere; }
+  .copy h2 { margin: 0 0 12px; color: var(--accent); font: 700 clamp(1.5rem, 4vw, 2.1rem)/1.35
+    "Songti SC", SimSun, Georgia, serif; }
+  .copy p { margin: 0 0 12px; white-space: pre-line; }
+  .offer { border-left: 2px solid #668977; padding: 2px 0 2px 12px; font-size: .88rem; }
+  .cta { display: inline-block; margin-top: 8px; padding: 10px 18px; border-radius: 4px;
+    background: var(--accent); color: white; font-weight: 650; text-decoration: none; }
+  .cta:focus-visible { outline: 3px solid #436d55; outline-offset: 3px; }
+  .demo-link { display: block; margin-top: 7px; font-size: .78rem; }
+  footer { border-top: 1px solid #dce1d7; padding: 13px 20px; text-align: center; font-size: .8rem; }
+</style>
+<body>
+  <header class="toolbar">
+    <p class="status">$status</p>
+    <h1>邮件预览</h1>
+    <dl class="inbox">
+      <div><dt>主题</dt><dd>$subject</dd></div>
+      <div><dt>收件箱预览</dt><dd>$preheader</dd></div>
+    </dl>
+    <input type="radio" name="viewport" id="desktop" checked><label for="desktop">桌面</label>
+    <input type="radio" name="viewport" id="mobile"><label for="mobile">手机</label>
+  </header>
+  <main class="mail" aria-label="邮件内容">
+    <header class="brand">$brand</header>
+    <img class="hero" src="$image" alt="$alt">
+    <section class="copy">
+      <h2>$headline</h2>
+      <p>$body</p>
+      <p class="offer"><strong>$offer</strong><br>$terms<br>活动截止 $deadline</p>
+      <a class="cta" href="$destination">$button</a>
+      $demo_link
+    </section>
+    <footer>$footer</footer>
+  </main>
+</body>
+</html>
