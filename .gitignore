@@ -3,3 +3,5 @@ runs/
 /.promo-email-mode
 .env
 .env.*
+IGNORE/
+.history/
